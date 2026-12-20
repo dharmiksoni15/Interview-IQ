@@ -30,11 +30,7 @@
 - [Application Workflow](#application-workflow)
 - [Project Structure](#project-structure)
 - [Getting Started](#getting-started)
-- [Environment Variables](#environment-variables)
-- [API Reference](#api-reference)
-- [Data Models](#data-models)
 - [Deployment](#deployment)
-- [Screenshots](#screenshots)
 - [Future Improvements](#future-improvements)
 - [Author](#author)
 
@@ -130,45 +126,80 @@ flowchart LR
 
 ## Application Workflow
 
+### End-to-end flow
+
 ```mermaid
 sequenceDiagram
+    autonumber
     actor U as User
     participant F as React Frontend
     participant B as Express API
-    participant AI as OpenRouter
+    participant AI as OpenRouter (GPT-4o-mini)
     participant D as MongoDB
 
-    U->>F: Sign in with Google
-    F->>B: POST /api/auth/google (name, email)
-    B->>D: Find or create user (100 credits)
-    B-->>F: User + JWT cookie
+    rect rgb(240, 248, 255)
+    Note over U,D: 1. Authentication
+    U->>F: Continue with Google
+    F->>F: Firebase popup sign-in
+    F->>B: POST /api/auth/google
+    B->>D: Find or create user (100 starting credits)
+    B-->>F: User profile + JWT cookie (7 days)
+    end
 
-    opt Resume upload
-        U->>F: Upload PDF
+    rect rgb(245, 255, 245)
+    Note over U,D: 2. Interview setup
+    opt Resume provided
+        U->>F: Upload PDF resume
         F->>B: POST /api/interview/resume
-        B->>AI: Extract role, experience, projects, skills
+        B->>B: Extract text with pdfjs-dist
+        B->>AI: Parse role, experience, projects, skills
         B-->>F: Parsed profile + resume text
     end
-
-    U->>F: Choose role, experience, mode
+    U->>F: Select role, experience, mode
     F->>B: POST /api/interview/generate-questions
-    B->>AI: Generate 5 questions
-    B->>D: Deduct 50 credits, save interview
-    B-->>F: interviewId + questions
-
-    loop Each question
-        U->>F: Answer (typed or voice)
-        F->>B: POST /api/interview/submit-answer
-        B->>AI: Score confidence, communication, correctness
-        B->>D: Save answer, scores, feedback
-        B-->>F: Feedback
+    alt Credits below 50
+        B-->>F: 400 Not enough credits
+    else Sufficient credits
+        B->>AI: Generate 5 questions
+        B->>D: Deduct 50 credits, save interview
+        B-->>F: interviewId + questions
+    end
     end
 
+    rect rgb(255, 250, 240)
+    Note over U,D: 3. Interview session
+    loop For each of the 5 questions
+        F->>U: Speak question, start countdown
+        U->>F: Answer by voice or text
+        F->>B: POST /api/interview/submit-answer
+        alt No answer or time exceeded
+            B->>D: Store score 0 with feedback
+        else Answer within time limit
+            B->>AI: Score confidence, communication, correctness
+            B->>D: Store answer, scores, feedback
+        end
+        B-->>F: Feedback
+    end
+    end
+
+    rect rgb(250, 245, 255)
+    Note over U,D: 4. Report
     F->>B: POST /api/interview/finish
-    B->>D: Compute final score, mark completed
-    B-->>F: Aggregated report
-    U->>F: View charts / download PDF
+    B->>D: Average scores, status = completed
+    B-->>F: Final score + question-wise results
+    U->>F: Review charts, export PDF
+    end
 ```
+
+### Stage summary
+
+| Stage | What happens | Backend endpoints |
+|---|---|---|
+| **1. Sign in** | Google Sign-In through Firebase; the backend creates the user on first login and sets a 7-day session cookie | `POST /api/auth/google` |
+| **2. Setup** | Optional resume upload and parsing, then role, experience, and interview mode selection. Question generation requires at least 50 credits and deducts 50 | `POST /api/interview/resume`, `POST /api/interview/generate-questions` |
+| **3. Interview** | Five questions with difficulty easy, easy, medium, medium, hard and time limits of 60, 60, 90, 90, 120 seconds. Each answer is scored from 0 to 10 on confidence, communication, and correctness | `POST /api/interview/submit-answer` |
+| **4. Report** | Scores are averaged into a final result, shown with charts, and exportable as a PDF. Past reports remain available from the history page | `POST /api/interview/finish`, `GET /api/interview/report/:id`, `GET /api/interview/get-interview` |
+| **Credits** | Additional credits can be purchased through Razorpay. Payment signatures are verified on the server before credits are added | `POST /api/payment/order`, `POST /api/payment/verify` |
 
 ---
 
@@ -258,7 +289,7 @@ cd server
 npm install
 ```
 
-Create `server/.env` (see [Environment Variables](#environment-variables)):
+Create `server/.env`:
 
 ```env
 PORT=8000
@@ -275,7 +306,9 @@ Start the server:
 npm run dev
 ```
 
-> The server falls back to port `6000` if `PORT` is not set, while the frontend falls back to `http://localhost:8000`. Setting `PORT=8000` keeps both aligned.
+> `PORT` defaults to `6000` on the server, while the frontend falls back to `http://localhost:8000`. Setting `PORT=8000` keeps them aligned.
+>
+> Variables prefixed with `VITE_` are bundled into the browser build, so keep secrets such as `RAZORPAY_KEY_SECRET` in the backend only.
 
 ### 3. Frontend setup
 
@@ -300,102 +333,7 @@ Start the dev server:
 npm run dev
 ```
 
-### 4. Open the app
-
-Visit **http://localhost:5173**. The backend CORS configuration allows this origin.
-
-### Available scripts
-
-| Location | Command | Description |
-|---|---|---|
-| `server/` | `npm run dev` | Start the API with nodemon |
-| `client/` | `npm run dev` | Start the Vite dev server |
-| `client/` | `npm run build` | Production build |
-| `client/` | `npm run preview` | Preview the production build |
-| `client/` | `npm run lint` | Run ESLint |
-
----
-
-## Environment Variables
-
-### Backend (`server/.env`) — private secrets, never commit
-
-| Variable | Required | Description |
-|---|---|---|
-| `MONGODB_URL` | Yes | MongoDB connection string |
-| `JWT_SECRET` | Yes | Secret used to sign and verify session JWTs |
-| `OPENROUTER_API_KEY` | Yes | OpenRouter API key for question generation, resume parsing, and answer scoring |
-| `RAZORPAY_KEY_ID` | For payments | Razorpay key ID used to create orders |
-| `RAZORPAY_KEY_SECRET` | For payments | Razorpay secret used to create orders and verify payment signatures |
-| `PORT` | No | Server port (defaults to `6000`) |
-
-### Frontend (`client/.env`) — exposed to the browser
-
-| Variable | Required | Description |
-|---|---|---|
-| `VITE_API_URL` | No | Backend base URL (defaults to `http://localhost:8000`) |
-| `VITE_FIREBASE_APIKEY` | Yes | Firebase web API key for Google Sign-In |
-| `VITE_RAZORPAY_KEY_ID` | For payments | Razorpay **public** key ID for the checkout widget |
-
-> Vite exposes every `VITE_*` variable to the browser bundle. Never place secrets in `client/.env`. `RAZORPAY_KEY_SECRET` belongs only in the backend.
-
----
-
-## API Reference
-
-**Base URL (production):** `https://interview-iq-backend-bevt.onrender.com`
-
-Protected routes read a JWT from the `token` cookie. Requests from the frontend are sent with `withCredentials: true`.
-
-### Auth — `/api/auth`
-
-| Method | Endpoint | Auth | Purpose | Body |
-|---|---|---|---|---|
-| `POST` | `/api/auth/google` | No | Find or create a user by email and set the session cookie. Returns the user object | `{ name, email }` |
-| `GET` | `/api/auth/logout` | No | Clear the session cookie | — |
-
-### User — `/api/user`
-
-| Method | Endpoint | Auth | Purpose |
-|---|---|---|---|
-| `GET` | `/api/user/current-user` | Yes | Return the logged-in user (`name`, `email`, `credits`) |
-
-### Interview — `/api/interview`
-
-| Method | Endpoint | Auth | Purpose | Request |
-|---|---|---|---|---|
-| `POST` | `/api/interview/resume` | Yes | Extract text from a PDF resume and parse role, experience, projects, skills | `multipart/form-data` with file field `resume` (max 5 MB) |
-| `POST` | `/api/interview/generate-questions` | Yes | Create an interview with 5 AI-generated questions and deduct 50 credits. Returns `400` if credits are below 50 | `{ role, experience, mode, resumeText?, projects?, skills? }` (`role`, `experience`, `mode` required; `mode` is `HR` or `Technical`) |
-| `POST` | `/api/interview/submit-answer` | Yes | Score one answer with AI and store feedback | `{ interviewId, questionIndex, answer, timeTaken }` |
-| `POST` | `/api/interview/finish` | Yes | Aggregate scores, mark the interview `completed`, return the report | `{ interviewId }` |
-| `GET` | `/api/interview/get-interview` | Yes | List the current user's interviews (newest first) with `role`, `experience`, `mode`, `finalScore`, `status`, `createdAt` | — |
-| `GET` | `/api/interview/report/:id` | Yes | Return `finalScore`, average confidence / communication / correctness, and question-wise results | URL param `id` |
-
-### Payment — `/api/payment`
-
-| Method | Endpoint | Auth | Purpose | Body |
-|---|---|---|---|---|
-| `POST` | `/api/payment/order` | Yes | Create a Razorpay order (INR) and a `created` payment record | `{ planId, amount, credits }` |
-| `POST` | `/api/payment/verify` | Yes | Verify the Razorpay HMAC-SHA256 signature, mark the payment `paid`, and add credits to the user. Returns the updated user | `{ razorpay_order_id, razorpay_payment_id, razorpay_signature }` |
-
----
-
-## Data Models
-
-| Model | Fields |
-|---|---|
-| **User** | `name`, `email` (unique), `credits` (default 100), timestamps |
-| **Interview** | `userId`, `role`, `experience`, `mode` (`HR` \| `Technical`), `resumeText`, `questions[]`, `finalScore`, `status` (`Incompleted` \| `completed`), timestamps |
-| **Question** (embedded) | `question`, `difficulty`, `timeLimit`, `answer`, `feedback`, `score`, `confidence`, `communication`, `correctness` |
-| **Payment** | `userId`, `planId`, `amount`, `credits`, `razorpayOrderId`, `razorpayPaymentId`, `status` (`created` \| `paid` \| `failed`), timestamps |
-
-### Credit plans (as defined in the frontend)
-
-| Plan | Price | Credits |
-|---|---|---|
-| Free | ₹0 | 100 (granted on sign-up) |
-| Starter Pack | ₹100 | 150 |
-| Pro Pack | ₹500 | 650 |
+The app is now available at **http://localhost:5173**, which is the origin allowed by the backend CORS configuration.
 
 ---
 
@@ -407,25 +345,7 @@ Protected routes read a JWT from the `token` cookie. Requests from the frontend 
 | Backend | Render | https://interview-iq-backend-bevt.onrender.com |
 | Database | MongoDB | Configured through `MONGODB_URL` |
 
-For a deployment, set the backend variables on the server host and the `VITE_*` variables on the frontend host, with `VITE_API_URL` pointing to the deployed backend. The backend CORS allow-list currently includes `http://localhost:5173` and the Vercel frontend URL above, so a different frontend domain must be added in `server/index.js`.
-
----
-
-## Screenshots
-
-> Screenshots have not been added yet. Replace the placeholders below after capturing them and saving the images in a `docs/screenshots/` folder.
-
-| Landing page | Interview setup |
-|---|---|
-| ![Landing page](docs/screenshots/home.png) | ![Interview setup](docs/screenshots/setup.png) |
-
-| Live interview | Performance report |
-|---|---|
-| ![Live interview](docs/screenshots/interview.png) | ![Report](docs/screenshots/report.png) |
-
-| Interview history | Pricing |
-|---|---|
-| ![History](docs/screenshots/history.png) | ![Pricing](docs/screenshots/pricing.png) |
+Set the backend variables on the server host and the `VITE_*` variables on the frontend host, with `VITE_API_URL` pointing to the deployed backend. The backend CORS allow-list currently includes `http://localhost:5173` and the Vercel frontend URL above, so a different frontend domain must be added in `server/index.js`.
 
 ---
 
